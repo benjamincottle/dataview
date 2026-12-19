@@ -15,6 +15,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 4 # Wait 4 days after a release; security updates are not delayed
     open-pull-requests-limit: 5
     # Every pin in a compiled requirements.txt counts as indirect (only
     # requirements.in names are direct), and the default only updates direct

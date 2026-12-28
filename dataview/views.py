@@ -57,13 +57,18 @@ def nfr_view():
         return _error("The latest PDF could not be processed. Please try again in a few minutes.")
 
     try:
-        result, update = nfr.check_for_update(data, config)
+        checked = nfr.check_once(cache, data, config)
     except nfr.UpstreamError as exc:
-        current_app.logger.warning("NFR update check failed: %s", exc)
         if data:
             return _render_nfr(data, warning=f"Couldn't check FSANZ for updates ({exc}).")
         return _error(f"{exc}. Please try again later.", 502)
 
+    if checked is None:
+        if data:
+            return _render_nfr(data)
+        return _error("Still contacting FSANZ. Please try again in a moment.")
+
+    result, update = checked
     if result == "unchanged" and data:
         data.update(checked_at=time.time(), page_validators=update["page_validators"])
         cache.set(nfr.DATA_KEY, data, timeout=config["NFR_DATA_TTL"])

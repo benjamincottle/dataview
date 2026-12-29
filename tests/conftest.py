@@ -51,6 +51,7 @@ def make_data(rows=None, checked_at=0.0, **extra):
     data = {
         "title": "Record of Views",
         "pdf_url": "https://www.foodstandards.gov.au/files/Record%20of%20Views.pdf",
+        "parser": nfr.parser_id(),
         "rows": rows or [make_row()],
         "page_validators": {"If-None-Match": '"page"'},
         "pdf_validators": {"If-None-Match": '"pdf"'},

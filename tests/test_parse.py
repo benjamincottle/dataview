@@ -27,6 +27,21 @@ def test_number_without_anchor_is_an_exponent():
     ]
 
 
+def test_mark_joined_to_its_anchor_is_a_footnote():
+    assert nfr.parse_cell("in Standard<s>10F</s> 1.2.3") == [
+        ("text", "in Standard"),
+        ("fn", "1"),
+        ("text", " 1.2.3"),
+    ]
+    assert nfr.parse_cell("Safe.<s>1110F</s>") == [("text", "Safe."), ("fn", "11")]
+    # With its own mark in the cell, "10F" is the anchor of footnote 11.
+    assert nfr.parse_cell("Safe<s>11</s> now.<s>10F</s>") == [
+        ("text", "Safe"),
+        ("fn", "11"),
+        ("text", " now."),
+    ]
+
+
 def test_trademark_becomes_symbol():
     assert nfr.parse_cell("ClearTaste<s>TM</s>2016") == [("text", "ClearTaste™ 2016")]
     assert nfr.parse_cell("(Phase 2)<s>TM</s>(from beans)") == [("text", "(Phase 2)™ (from beans)")]
@@ -82,6 +97,16 @@ def test_cross_reference_row_mid_table_is_not_merged():
     )
     assert [nfr.plain_text(r["food"]) for r in rows] == ["Apple", "Banana", "Plantain – see Banana"]
     assert rows[2]["outcome"] == []
+
+
+def test_cross_reference_row_at_the_top_of_a_page_is_not_merged():
+    rows = nfr.parse_tables(
+        [
+            (1, [HEADER, ["Banana", "• Not novel food", "Yes."]]),
+            (2, [HEADER, ["Plantain – see Banana", "", ""], ["Quinoa", "• Novel food", "No."]]),
+        ]
+    )
+    assert [nfr.plain_text(r["food"]) for r in rows] == ["Banana", "Plantain – see Banana", "Quinoa"]
 
 
 def test_rows_with_unexpected_shape_are_skipped():

@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+from importlib.metadata import version
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -32,6 +33,10 @@ USER_AGENT = "dataview (+https://github.com/benjamincottle/dataview)"
 DATA_KEY = "nfr:data"
 STATUS_KEY = "nfr:status"
 OUTAGE_KEY = "nfr:outage"  # why FSANZ couldn't be checked; expires when it may be asked again
+
+# Raise this when a change here should re-read a PDF that has already been
+# parsed. A new camelot does that by itself.
+PARSER_VERSION = 1
 
 HEADER = ("food or food ingredient", "outcome view", "justification/comment")
 
@@ -52,6 +57,7 @@ class ParseError(Exception):
 _SUP_RE = re.compile(r"<s>(.*?)</s>", re.S)
 # Word leaves a hidden "NF" anchor next to footnote N+1; it carries no meaning.
 _WORD_ANCHOR_RE = re.compile(r"^\d+F$")
+_CROSS_REFERENCE_RE = re.compile(r"[-–—]\s*see\b", re.I)
 _SPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,;:)])")
 _FOOTNOTE_LINE_RE = re.compile(r"^\d+ ")
@@ -78,6 +84,25 @@ def _merge_text(segments: list) -> list:
     return [(k, v) for k, v in merged if v]
 
 
+def _split_joined_marks(raw: str) -> str:
+    """Separate a footnote mark from the hidden anchor right after it.
+
+    camelot joins small text that touches: mark 1 and its "0F" become "10F",
+    which on its own reads as the anchor of footnote 11.
+    """
+    tokens = {m.strip() for m in _SUP_RE.findall(raw)}
+
+    def split(match: re.Match) -> str:
+        digits = match.group(1).strip()[:-1]
+        for size in range(1, len(digits)):
+            mark, anchor = digits[:size], digits[size:]
+            if anchor == str(int(mark) - 1) and str(int(digits) + 1) not in tokens:
+                return f"<s>{mark}</s><s>{anchor}F</s>"
+        return match.group()
+
+    return re.sub(r"<s>(\s*\d+F\s*)</s>", split, raw)
+
+
 def parse_cell(raw: str) -> list:
     """Split one camelot cell into text / superscript / footnote segments.
 
@@ -85,6 +110,7 @@ def parse_cell(raw: str) -> list:
     is in the same cell; otherwise it is an exponent (``1 x 10<s>9</s> CFU``).
     Long "superscripts" are body text camelot misjudged and are kept as text.
     """
+    raw = _split_joined_marks(raw)
     tokens = [m.strip() for m in _SUP_RE.findall(raw)]
     footnotes = {int(t[:-1]) + 1 for t in tokens if _WORD_ANCHOR_RE.match(t)}
 
@@ -147,7 +173,8 @@ def parse_tables(tables: list[tuple[int, list[list[str]]]]) -> list[dict]:
 
     Each PDF page is its own table, so an entry that runs over a page break
     shows up as a first row with an empty outcome; it is merged back into the
-    row it continues.
+    row it continues. A cross-reference ("Plantain – see Banana") has no
+    outcome either, but is a row of its own.
     """
     rows: list[dict] = []
     for page, table in tables:
@@ -159,7 +186,8 @@ def parse_tables(tables: list[tuple[int, list[list[str]]]]) -> list[dict]:
             if _is_header(cells) or not any(c.strip() for c in cells):
                 continue
             food, outcome, justification = (parse_cell(c) for c in cells)
-            if first_data_row and rows and not plain_text(outcome).strip():
+            continues = not plain_text(outcome).strip() and not _CROSS_REFERENCE_RE.search(plain_text(food))
+            if first_data_row and rows and continues:
                 prev = rows[-1]
                 prev["food"] = _merge_text(prev["food"] + [("text", " ")] + food)
                 prev["justification"] = _merge_text(prev["justification"] + [("text", " ")] + justification)
@@ -280,14 +308,21 @@ def title_from_url(url: str) -> str:
     return PurePosixPath(unquote(urlsplit(url).path)).stem
 
 
+def parser_id() -> str:
+    return f"{PARSER_VERSION}/{version('camelot-py')}"
+
+
 def check_for_update(data: dict | None, config) -> tuple[str, dict]:
     """Ask FSANZ whether anything changed since ``data`` was built.
 
     Returns ``("unchanged", {"page_validators": ...})`` or
     ``("changed", {"pdf": bytes, "pdf_url": ..., "page_validators": ...,
     "pdf_validators": ...})``. Validators are only sent when there is cached
-    data to fall back on, so a 304 always has something to show.
+    data to fall back on, so a 304 always has something to show, and only when
+    this parser made it: otherwise an unchanged PDF would never be re-read.
     """
+    if data and data.get("parser") != parser_id():
+        data = None
     timeout = config["NFR_HTTP_TIMEOUT"]
     page_headers = data["page_validators"] if data else {}
     page, html = _get(PAGE_URL, page_headers, timeout)
@@ -375,6 +410,7 @@ def _process(app, cache, update: dict) -> None:
                 "title": title_from_url(update["pdf_url"]),
                 "pdf_url": update["pdf_url"],
                 "rows": rows,
+                "parser": parser_id(),
                 "page_validators": update["page_validators"],
                 "pdf_validators": update["pdf_validators"],
                 "updated_at": now,

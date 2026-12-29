@@ -1,4 +1,5 @@
 import pytest
+from conftest import make_data
 
 from dataview import nfr
 
@@ -53,21 +54,30 @@ def test_first_fetch_downloads_without_validators(upstream):
 def test_unchanged_page_short_circuits(upstream):
     responses, sent = upstream
     responses[nfr.PAGE_URL] = FakeResponse(status=304)
-    data = {"page_validators": {"If-None-Match": '"p1"'}}
+    data = make_data(page_validators={"If-None-Match": '"p1"'})
 
     assert nfr.check_for_update(data, CONFIG) == ("unchanged", {"page_validators": data["page_validators"]})
     assert sent == {nfr.PAGE_URL: {"If-None-Match": '"p1"'}}
+
+
+def test_pdf_read_by_another_parser_is_downloaded_again(upstream):
+    responses, sent = upstream
+    responses[nfr.PAGE_URL] = FakeResponse(body=PAGE)
+    responses[PDF_URL] = FakeResponse(body=b"%PDF-")
+    data = make_data(parser="1/2.2.0", pdf_url=PDF_URL)
+    assert nfr.check_for_update(data, CONFIG)[0] == "changed"
+    assert sent == {nfr.PAGE_URL: {}, PDF_URL: {}}
 
 
 def test_changed_page_with_same_pdf_uses_pdf_validators(upstream):
     responses, sent = upstream
     responses[nfr.PAGE_URL] = FakeResponse(body=PAGE, headers={"ETag": '"p2"'})
     responses[PDF_URL] = FakeResponse(status=304)
-    data = {
-        "page_validators": {"If-None-Match": '"p1"'},
-        "pdf_url": PDF_URL,
-        "pdf_validators": {"If-None-Match": '"f1"'},
-    }
+    data = make_data(
+        page_validators={"If-None-Match": '"p1"'},
+        pdf_url=PDF_URL,
+        pdf_validators={"If-None-Match": '"f1"'},
+    )
 
     result, update = nfr.check_for_update(data, CONFIG)
 

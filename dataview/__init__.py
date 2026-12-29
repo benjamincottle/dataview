@@ -15,6 +15,8 @@ DEFAULTS = {
     "NFR_PROCESSING_TIMEOUT": 15 * 60,
     # After a failed parse, wait this long before trying the PDF again.
     "NFR_RETRY_AFTER": 5 * 60,
+    # After FSANZ couldn't be reached, wait this long before asking it again.
+    "NFR_UPSTREAM_RETRY_AFTER": 60,
     "NFR_HTTP_TIMEOUT": 30,
     "NFR_MAX_PDF_BYTES": 50 * 1024 * 1024,
     "SEND_FILE_MAX_AGE_DEFAULT": 24 * 60 * 60,

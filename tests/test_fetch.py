@@ -100,3 +100,14 @@ def test_network_errors_become_upstream_errors(monkeypatch):
     monkeypatch.setattr(nfr._session, "get", boom)
     with pytest.raises(nfr.UpstreamError, match="Could not reach"):
         nfr.check_for_update(None, CONFIG)
+
+
+def test_connection_lost_mid_download_is_an_upstream_error(upstream):
+    class Cut(FakeResponse):
+        def iter_content(self, size):
+            yield b"<html"
+            raise nfr.requests.exceptions.ChunkedEncodingError("cut off")
+
+    upstream[0][nfr.PAGE_URL] = Cut()
+    with pytest.raises(nfr.UpstreamError, match="stopped answering"):
+        nfr.check_for_update(None, CONFIG)

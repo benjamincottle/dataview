@@ -41,6 +41,7 @@ Any Flask setting can be set with a `DATAVIEW_` prefixed environment variable.
 | `DATAVIEW_CACHE_DIR` | `/home/app/cache` in the image | Used by `FileSystemCache`; mount a volume here to keep data across restarts |
 | `DATAVIEW_NFR_CHECK_INTERVAL` | `900` | Seconds between checks for a new PDF |
 | `DATAVIEW_NFR_RETRY_AFTER` | `300` | Seconds to wait after a failed parse before retrying |
+| `DATAVIEW_NFR_UPSTREAM_RETRY_AFTER` | `60` | Seconds to wait after FSANZ could not be reached before asking again |
 
 ## Development
 

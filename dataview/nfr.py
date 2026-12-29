@@ -32,6 +32,7 @@ USER_AGENT = "dataview (+https://github.com/benjamincottle/dataview)"
 
 DATA_KEY = "nfr:data"
 STATUS_KEY = "nfr:status"
+OUTAGE_KEY = "nfr:outage"  # why FSANZ couldn't be checked; expires when it may be asked again
 
 # Raise this when a change here should re-read a PDF that has already been
 # parsed. A new camelot does that by itself.
@@ -281,10 +282,13 @@ def _get(url: str, headers: dict, timeout: float, max_bytes: int | None = None):
         if response.status_code != 200:
             raise UpstreamError(f"{urlsplit(url).netloc} returned HTTP {response.status_code}")
         body = bytearray()
-        for chunk in response.iter_content(64 * 1024):
-            body += chunk
-            if max_bytes and len(body) > max_bytes:
-                raise UpstreamError("The PDF is larger than expected")
+        try:
+            for chunk in response.iter_content(64 * 1024):
+                body += chunk
+                if max_bytes and len(body) > max_bytes:
+                    raise UpstreamError("The PDF is larger than expected")
+        except requests.RequestException as exc:
+            raise UpstreamError(f"{urlsplit(url).netloc} stopped answering") from exc
         return response, bytes(body)
 
 
@@ -339,6 +343,30 @@ def check_for_update(data: dict | None, config) -> tuple[str, dict]:
         "page_validators": page_validators,
         "pdf_validators": _validators(pdf),
     }
+
+
+# One request at a time asks FSANZ, so a slow site can't hold up every thread
+# (and with them /healthz) until its timeout.
+_check_lock = threading.Lock()
+
+
+def check_once(cache, data: dict | None, config) -> tuple[str, dict] | None:
+    """``check_for_update``, or None if another request is already asking.
+
+    A failure is remembered for a while, during which nobody asks again.
+    """
+    if reason := cache.get(OUTAGE_KEY):
+        raise UpstreamError(reason)
+    if not _check_lock.acquire(blocking=False):
+        return None
+    try:
+        return check_for_update(data, config)
+    except UpstreamError as exc:
+        log.warning("NFR update check failed: %s", exc)
+        cache.set(OUTAGE_KEY, str(exc), timeout=config["NFR_UPSTREAM_RETRY_AFTER"])
+        raise
+    finally:
+        _check_lock.release()
 
 
 # --------------------------------------------------------------------------

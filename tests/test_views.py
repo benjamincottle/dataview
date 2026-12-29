@@ -138,6 +138,43 @@ def test_upstream_error_without_data_is_502(client, cache, monkeypatch):
     assert b"Could not reach" in response.data
 
 
+def test_upstream_error_backs_off(client, cache, monkeypatch):
+    cache.set(nfr.DATA_KEY, make_data())
+    asked = []
+
+    def down(data, config):
+        asked.append(1)
+        raise nfr.UpstreamError("Could not reach www.foodstandards.gov.au")
+
+    monkeypatch.setattr(nfr, "check_for_update", down)
+    for _ in range(3):
+        response = client.get("/nfr")
+        assert response.status_code == 200
+        assert b"Could not reach" in response.data
+    assert len(asked) == 1
+
+    cache.delete(nfr.OUTAGE_KEY)  # expired
+    monkeypatch.setattr(nfr, "check_for_update", lambda data, config: ("unchanged", {"page_validators": {}}))
+    assert b"Could not reach" not in client.get("/nfr").data
+
+
+@pytest.mark.parametrize("has_data, status", [(True, 200), (False, 503)])
+def test_only_one_request_at_a_time_asks_fsanz(client, cache, monkeypatch, has_data, status):
+    if has_data:
+        cache.set(nfr.DATA_KEY, make_data())
+    during = []
+
+    def slow(data, config):
+        # A second visitor arrives while the first is still waiting.
+        monkeypatch.setattr(nfr, "check_for_update", fail_if_called)
+        during.append(client.application.test_client().get("/nfr").status_code)
+        raise nfr.UpstreamError("Could not reach www.foodstandards.gov.au")
+
+    monkeypatch.setattr(nfr, "check_for_update", slow)
+    client.get("/nfr")
+    assert during == [status]
+
+
 def test_new_version_keeps_serving_old_data(client, cache, monkeypatch):
     cache.set(nfr.DATA_KEY, make_data(checked_at=0))
     monkeypatch.setattr(nfr, "check_for_update", lambda data, config: CHANGED)

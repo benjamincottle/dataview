@@ -27,6 +27,19 @@ def test_number_without_anchor_is_an_exponent():
     ]
 
 
+def test_number_without_anchor_is_a_footnote_if_the_page_has_one():
+    assert nfr.parse_cell("Cordyceps sinensis<s>3</s> 2011", {3, 4}) == [
+        ("text", "Cordyceps sinensis"),
+        ("fn", "3"),
+        ("text", " 2011"),
+    ]
+    # The page has a footnote 9, but this is still a power of ten.
+    assert ("sup", "9") in nfr.parse_cell("up to 1 x 10<s>9</s> CFU", {9})
+    assert ("sup", "11") in nfr.parse_cell("up to 3x10<s>11</s> CFU/day", {11})
+    # Years end in 10 too.
+    assert ("fn", "9") in nfr.parse_cell("Hovenia dulcis 2010<s>9</s>", {9})
+
+
 def test_mark_joined_to_its_anchor_is_a_footnote():
     assert nfr.parse_cell("in Standard<s>10F</s> 1.2.3") == [
         ("text", "in Standard"),

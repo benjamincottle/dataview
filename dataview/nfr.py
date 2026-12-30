@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Collection
 from importlib.metadata import version
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urljoin, urlsplit
@@ -36,7 +37,7 @@ OUTAGE_KEY = "nfr:outage"  # why FSANZ couldn't be checked; expires when it may 
 
 # Raise this when a change here should re-read a PDF that has already been
 # parsed. A new camelot does that by itself.
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 
 HEADER = ("food or food ingredient", "outcome view", "justification/comment")
 
@@ -55,12 +56,13 @@ class ParseError(Exception):
 
 # camelot's flag_size=True wraps text set in a smaller font in <s></s>.
 _SUP_RE = re.compile(r"<s>(.*?)</s>", re.S)
-# Word leaves a hidden "NF" anchor next to footnote N+1; it carries no meaning.
+# Word can leave a hidden "NF" anchor next to footnote N+1; it carries no meaning.
 _WORD_ANCHOR_RE = re.compile(r"^\d+F$")
 _CROSS_REFERENCE_RE = re.compile(r"[-–—]\s*see\b", re.I)
 _SPACE_RE = re.compile(r"\s+")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,;:)])")
-_FOOTNOTE_LINE_RE = re.compile(r"^\d+ ")
+_FOOTNOTE_LINE_RE = re.compile(r"^(\d+) ")
+_POWER_OF_TEN_RE = re.compile(r"(?<!\d)10\s*$")
 _SYMBOLS = {"TM": "™", "®": "®", "™": "™"}
 
 
@@ -103,11 +105,21 @@ def _split_joined_marks(raw: str) -> str:
     return re.sub(r"<s>(\s*\d+F\s*)</s>", split, raw)
 
 
-def parse_cell(raw: str) -> list:
+def footnote_numbers(page_text: str) -> set[int]:
+    """Numbers that start a line of the page, as its footnotes do."""
+    return {
+        int(m.group(1)) for line in page_text.splitlines() if (m := _FOOTNOTE_LINE_RE.match(line.strip()))
+    }
+
+
+def parse_cell(raw: str, page_notes: Collection[int] = ()) -> list:
     """Split one camelot cell into text / superscript / footnote segments.
 
-    A superscript number is a footnote only when Word's matching "N-1F" anchor
-    is in the same cell; otherwise it is an exponent (``1 x 10<s>9</s> CFU``).
+    A superscript number is a footnote when Word's matching "N-1F" anchor is in
+    the same cell. Not every PDF has those (FSANZ's December 2026 one doesn't),
+    so it is also one when the page has a footnote N (``page_notes``) and the
+    number isn't a power of ten. Otherwise it is an exponent
+    (``1 x 10<s>9</s> CFU``).
     Long "superscripts" are body text camelot misjudged and are kept as text.
     """
     raw = _split_joined_marks(raw)
@@ -133,7 +145,10 @@ def parse_cell(raw: str) -> list:
             continue
         if inner in _SYMBOLS:
             segments.append(("text", _SYMBOLS[inner]))
-        elif inner.isdigit() and int(inner) in footnotes:
+        elif inner.isdigit() and (
+            int(inner) in footnotes
+            or (int(inner) in page_notes and not _POWER_OF_TEN_RE.search(raw[: match.start()]))
+        ):
             if segments and segments[-1][0] == "text":  # attach marker to the word
                 segments[-1] = ("text", segments[-1][1].rstrip())
             segments.append(("fn", inner))
@@ -168,7 +183,9 @@ def _is_header(cells: list[str]) -> bool:
     return tuple(_tidy(c).strip().lower() for c in cells) == HEADER
 
 
-def parse_tables(tables: list[tuple[int, list[list[str]]]]) -> list[dict]:
+def parse_tables(
+    tables: list[tuple[int, list[list[str]]]], page_texts: dict[int, str] | None = None
+) -> list[dict]:
     """Turn ``[(page, rows), ...]`` from camelot into display rows.
 
     Each PDF page is its own table, so an entry that runs over a page break
@@ -178,6 +195,7 @@ def parse_tables(tables: list[tuple[int, list[list[str]]]]) -> list[dict]:
     """
     rows: list[dict] = []
     for page, table in tables:
+        page_notes = footnote_numbers((page_texts or {}).get(page, ""))
         first_data_row = True
         for cells in table:
             if len(cells) != 3:
@@ -185,7 +203,7 @@ def parse_tables(tables: list[tuple[int, list[list[str]]]]) -> list[dict]:
                 continue
             if _is_header(cells) or not any(c.strip() for c in cells):
                 continue
-            food, outcome, justification = (parse_cell(c) for c in cells)
+            food, outcome, justification = (parse_cell(c, page_notes) for c in cells)
             continues = not plain_text(outcome).strip() and not _CROSS_REFERENCE_RE.search(plain_text(food))
             if first_data_row and rows and continues:
                 prev = rows[-1]
@@ -239,17 +257,14 @@ def extract_rows(pdf: bytes) -> list[dict]:
     import pypdfium2
 
     tables = camelot.read_pdf(io.BytesIO(pdf), pages="1-end", flag_size=True)
-    rows = parse_tables([(t.page, t.df.values.tolist()) for t in tables])
-
-    pages = {page for row in rows for page, _ in row["refs"]}
     page_texts = {}
-    if pages:
-        doc = pypdfium2.PdfDocument(pdf)
-        try:
-            for page in pages:
-                page_texts[page] = doc[page - 1].get_textpage().get_text_range()
-        finally:
-            doc.close()
+    doc = pypdfium2.PdfDocument(pdf)
+    try:
+        for page in {t.page for t in tables}:
+            page_texts[page] = doc[page - 1].get_textpage().get_text_range()
+    finally:
+        doc.close()
+    rows = parse_tables([(t.page, t.df.values.tolist()) for t in tables], page_texts)
     attach_footnotes(rows, page_texts)
     return rows
 

@@ -96,3 +96,29 @@ def test_footnotes_are_found_and_explained(rows):
         [("1", "First note.")],
         [("2", "Second note."), ("3", "Third note.")],
     ]
+
+
+def test_footnotes_are_found_without_words_anchors():
+    """FSANZ's December 2026 PDF has no hidden anchors."""
+    rows = nfr.extract_rows(
+        make_pdf(
+            [
+                HEADER,
+                [words("Cordyceps", "^3"), VIEW, words("Up to 1 x 10", "^9", " CFU")],
+                [words("Mate 2021", "^10"), VIEW, words("From 10", "^8", " to 10", "^10", " CFU")],
+                [words("Hovenia 2021", "^9"), VIEW, words("In the Code.", "^11")],
+            ],
+            ["3 Third note.", "9 Ninth note.", "10 Tenth note.", "11 Eleventh note."],
+        )
+    )
+    assert [marked(row["food"]) for row in rows] == ["Cordyceps[3]", "Mate 2021[10]", "Hovenia 2021[9]"]
+    assert [marked(row["justification"]) for row in rows] == [
+        "Up to 1 x 10^9 CFU",
+        "From 10^8 to 10^10 CFU",
+        "In the Code.[11]",
+    ]
+    assert [[(n["n"], n["text"]) for n in row["notes"]] for row in rows] == [
+        [("3", "Third note.")],
+        [("10", "Tenth note.")],
+        [("9", "Ninth note."), ("11", "Eleventh note.")],
+    ]
